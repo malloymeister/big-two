@@ -14,6 +14,8 @@
     .board{background:var(--table);border-radius:16px;padding:16px;min-height:420px;position:relative}
     .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
     .card{width:54px;height:76px;border-radius:8px;background:var(--card);color:var(--ink);display:flex;align-items:center;justify-content:center;font-weight:700;border:2px solid #e5e9ee;cursor:pointer;user-select:none}
+    .card.red{color:#c0392b}
+    .card.black{color:#12202b}
     .card.selected{border-color:var(--accent);box-shadow:0 0 0 2px rgba(31,182,170,.35)}
     .card.small{width:44px;height:62px;font-size:12px}
     .pile{min-height:90px;padding:8px;border-radius:10px;background:rgba(0,0,0,.15)}
@@ -41,7 +43,24 @@
       <div class="pile row" id="pile"></div>
       <div class="muted" id="turn"></div>
       <hr style="border:none;border-top:1px solid rgba(255,255,255,.2);margin:12px 0" />
-      <h3>Your Hand</h3>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <label class="muted">Players
+          <select id="playersSelect">
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4" selected>4</option>
+          </select>
+        </label>
+        <label class="muted">Humans (hot‑seat)
+          <select id="humansSelect">
+            <option value="1" selected>1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+          </select>
+        </label>
+      </div>
+      <h3 id="handTitle">Hand</h3>
       <div class="row" id="hand"></div>
       <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <button id="playBtn" disabled>Play selected</button>
@@ -127,16 +146,17 @@ function beats(hand, last){
 }
 
 // Game state
-let players=[]; // 0 human, 1-3 bots
+let players=[]; // {hand, type}
 let turn=0;
 let lastPlay=null; // {player, cards, hand}
 let passes=0;
 
 function deal(){
   const deck=shuffle(makeDeck());
-  const nPlayers=4;
+  const nPlayers=parseInt(document.getElementById('playersSelect').value,10);
+  const nHumans=parseInt(document.getElementById('humansSelect').value,10);
   players=[];
-  for(let i=0;i<nPlayers;i++) players.push({hand:[]});
+  for(let i=0;i<nPlayers;i++) players.push({hand:[], type: i < nHumans ? 'human' : 'bot'});
   deck.forEach((c,i)=>players[i%nPlayers].hand.push(c));
   players.forEach(p=>p.hand=sortCards(p.hand));
   // starting player has 3♦
@@ -151,41 +171,58 @@ function render(){
   players.forEach((p,i)=>{
     const b=document.createElement('div');
     b.className='badge';
-    b.textContent=`P${i+1}: ${p.hand.length} cards`;stats.appendChild(b);
+    b.textContent=`P${i+1}: ${p.hand.length} cards${p.type==='human'?' (human)':''}`;stats.appendChild(b);
   });
   // pile
   const pile=document.getElementById('pile');
   pile.innerHTML='';
   if(lastPlay){
     sortCards(lastPlay.cards).forEach(c=>{
-      const d=document.createElement('div');d.className='card small';d.textContent=cardLabel(c);pile.appendChild(d);
+      const d=document.createElement('div');
+      d.className=`card small ${['♥','♦'].includes(c.s)?'red':'black'}`;
+      d.textContent=cardLabel(c);pile.appendChild(d);
     });
   }
-  document.getElementById('turn').textContent=`Turn: Player ${turn+1}${turn===0?' (you)':''}`;
+  const current=players[turn];
+  document.getElementById('turn').textContent=`Turn: Player ${turn+1}${current.type==='human'?' (human)':' (bot)'}`;
   // hand
   const hand=document.getElementById('hand');
   hand.innerHTML='';
-  players[0].hand.forEach((c,idx)=>{
-    const d=document.createElement('div');d.className='card';d.textContent=cardLabel(c);
-    d.onclick=()=>{d.classList.toggle('selected');updateHint();};
-    hand.appendChild(d);
-  });
+  const handTitle=document.getElementById('handTitle');
+  if(current.type==='human'){
+    handTitle.textContent=`Player ${turn+1} Hand`;
+    current.hand.forEach((c,idx)=>{
+      const d=document.createElement('div');
+      d.className=`card ${['♥','♦'].includes(c.s)?'red':'black'}`;
+      d.textContent=cardLabel(c);
+      d.dataset.idx=idx;
+      d.onclick=()=>{d.classList.toggle('selected');updateHint();};
+      hand.appendChild(d);
+    });
+  }else{
+    handTitle.textContent='Waiting for bot…';
+  }
   updateHint();
 }
 
 function selectedCards(){
   const nodes=[...document.querySelectorAll('#hand .card.selected')];
-  return nodes.map(n=>players[0].hand[[...n.parentNode.children].indexOf(n)]);
+  const current=players[turn];
+  return nodes.map(n=>current.hand[parseInt(n.dataset.idx,10)]).filter(Boolean);
 }
 
 function updateHint(){
   const sel=selectedCards();
   const btn=document.getElementById('playBtn');
+  const current=players[turn];
+  if(!current || current.type!=='human'){
+    btn.disabled=true;document.getElementById('hint').textContent='';return;
+  }
   if(sel.length===0){btn.disabled=true;document.getElementById('hint').textContent='';return;}
   const ht=handType(sel);
   if(!ht){btn.disabled=true;document.getElementById('hint').textContent='Invalid combo.';return;}
   // must play 3♦ if first turn
-  if(!lastPlay && turn===0 && players[0].hand.some(c=>c.r==='3'&&c.s==='♦')){
+  if(!lastPlay && current.hand.some(c=>c.r==='3'&&c.s==='♦')){
     const has3d = sel.some(c=>c.r==='3'&&c.s==='♦');
     if(!has3d){btn.disabled=true;document.getElementById('hint').textContent='First play must include 3♦.';return;}
   }
@@ -214,7 +251,7 @@ function nextTurn(){
   }
   turn=(turn+1)%players.length;
   render();
-  if(turn!==0) botMove();
+  if(players[turn].type==='bot') botMove();
 }
 
 function clearTrickIfAllPassed(){
@@ -287,33 +324,46 @@ function generatePlayable(hand, last){
 }
 
 // controls
+const playersSelect=document.getElementById('playersSelect');
+const humansSelect=document.getElementById('humansSelect');
+function syncHumanOptions(){
+  const max=parseInt(playersSelect.value,10);
+  [...humansSelect.options].forEach(o=>{o.disabled=parseInt(o.value,10)>max;});
+  if(parseInt(humansSelect.value,10)>max) humansSelect.value=String(max);
+}
+playersSelect.onchange=syncHumanOptions;
+syncHumanOptions();
+
 const playBtn=document.getElementById('playBtn');
 playBtn.onclick=()=>{
+  const current=players[turn];
+  if(!current || current.type!=='human') return;
   const sel=selectedCards();
   const h=handType(sel);
   if(!h) return;
-  if(!lastPlay && turn===0 && players[0].hand.some(c=>c.r==='3'&&c.s==='♦') && !sel.some(c=>c.r==='3'&&c.s==='♦')) return;
+  if(!lastPlay && current.hand.some(c=>c.r==='3'&&c.s==='♦') && !sel.some(c=>c.r==='3'&&c.s==='♦')) return;
   if(lastPlay && !beats(h,lastPlay.hand)) return;
-  removeCards(players[0], sel);
-  lastPlay={player:0, cards:sel, hand:h};
+  removeCards(current, sel);
+  lastPlay={player:turn, cards:sel, hand:h};
   passes=0;
-  logMsg(`You play ${sel.map(cardLabel).join(' ')}`);
+  logMsg(`Player ${turn+1} plays ${sel.map(cardLabel).join(' ')}`);
   render();
   nextTurn();
 };
 
 document.getElementById('passBtn').onclick=()=>{
-  if(turn!==0) return;
-  logMsg('You pass.');
+  const current=players[turn];
+  if(!current || current.type!=='human') return;
+  logMsg(`Player ${turn+1} passes.`);
   passes++; clearTrickIfAllPassed(); nextTurn();
 };
 
-document.getElementById('newBtn').onclick=()=>{deal();render(); if(turn!==0) botMove();};
+document.getElementById('newBtn').onclick=()=>{deal();render(); if(players[turn].type==='bot') botMove();};
 
 // init
 const log=document.getElementById('log');
 log.textContent='';
-function start(){deal();render(); if(turn!==0) botMove();}
+function start(){deal();render(); if(players[turn].type==='bot') botMove();}
 start();
 </script>
 </body>
