@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Big Two — Play in Browser</title>
+  <style>
+    :root{--bg:#0b1b2b;--table:#0f6b7a;--accent:#1fb6aa;--text:#eef6f8;--card:#fff;--ink:#12202b}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text)}
+    header{padding:18px 16px;border-bottom:1px solid rgba(255,255,255,.1)}
+    h1{margin:0;font-size:22px}
+    .wrap{max-width:1100px;margin:0 auto;padding:16px}
+    .board{background:var(--table);border-radius:16px;padding:16px;min-height:420px;position:relative}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    .card{width:54px;height:76px;border-radius:8px;background:var(--card);color:var(--ink);display:flex;align-items:center;justify-content:center;font-weight:700;border:2px solid #e5e9ee;cursor:pointer;user-select:none}
+    .card.selected{border-color:var(--accent);box-shadow:0 0 0 2px rgba(31,182,170,.35)}
+    .card.small{width:44px;height:62px;font-size:12px}
+    .pile{min-height:90px;padding:8px;border-radius:10px;background:rgba(0,0,0,.15)}
+    button{background:var(--accent);border:none;color:#fff;padding:10px 14px;border-radius:10px;font-weight:700;cursor:pointer}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    .muted{opacity:.8;font-size:13px}
+    .stats{display:flex;gap:12px;flex-wrap:wrap}
+    .badge{background:rgba(255,255,255,.15);padding:4px 8px;border-radius:8px;font-size:12px}
+    .log{max-height:160px;overflow:auto;font-size:12px;background:rgba(0,0,0,.2);padding:8px;border-radius:10px}
+    .rules{font-size:12px;line-height:1.4;opacity:.85}
+    a{color:#b9f5ee}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>Big Two (Deuces) — Playable Demo</h1>
+      <div class="muted">Beat the last play with same-size combos. Highest is 2♠, lowest 3♦. Suits: ♠ > ♥ > ♣ > ♦.</div>
+    </div>
+  </header>
+  <div class="wrap">
+    <div class="board">
+      <div class="stats" id="stats"></div>
+      <h3>Current Trick</h3>
+      <div class="pile row" id="pile"></div>
+      <div class="muted" id="turn"></div>
+      <hr style="border:none;border-top:1px solid rgba(255,255,255,.2);margin:12px 0" />
+      <h3>Your Hand</h3>
+      <div class="row" id="hand"></div>
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button id="playBtn" disabled>Play selected</button>
+        <button id="passBtn">Pass</button>
+        <button id="newBtn">New Game</button>
+        <span class="muted" id="hint"></span>
+      </div>
+      <div style="margin-top:12px" class="log" id="log"></div>
+    </div>
+    <div class="rules" style="margin-top:12px">
+      Simplified rules implemented: singles, pairs, trips, and 5‑card hands (straight, flush, full house, four‑of‑a‑kind, straight flush).
+      First turn must include 3♦. Bots play valid lowest‑winning combo or pass. Read full rules: <a href="https://en.wikipedia.org/wiki/Big_two" target="_blank" rel="noreferrer">Wikipedia</a>.
+    </div>
+  </div>
+
+<script>
+const SUITS = ['♦','♣','♥','♠']; // low -> high
+const RANKS = ['3','4','5','6','7','8','9','10','J','Q','K','A','2']; // low -> high
+const rankValue = r => RANKS.indexOf(r);
+const suitValue = s => SUITS.indexOf(s);
+
+function makeDeck(){
+  const deck=[];
+  for(const r of RANKS) for(const s of SUITS) deck.push({r,s});
+  return deck;
+}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a}
+
+function cardLabel(c){return `${c.r}${c.s}`;}
+function cardKey(c){return rankValue(c.r)*10 + suitValue(c.s);}
+
+function sortCards(cards){
+  return [...cards].sort((a,b)=>{
+    if(rankValue(a.r)!==rankValue(b.r)) return rankValue(a.r)-rankValue(b.r);
+    return suitValue(a.s)-suitValue(b.s);
+  });
+}
+
+function isStraight(cards){
+  const ranks = cards.map(c=>rankValue(c.r)).sort((a,b)=>a-b);
+  // handle A2345 not allowed in Big Two; 2 cannot be in straight
+  if(ranks.includes(rankValue('2'))) return false;
+  for(let i=1;i<ranks.length;i++) if(ranks[i]!==ranks[0]+i) return false;
+  return true;
+}
+function isFlush(cards){return cards.every(c=>c.s===cards[0].s);} 
+
+function handType(cards){
+  const c = sortCards(cards);
+  if(c.length===1) return {type:'single', key:cardKey(c[0])};
+  if(c.length===2 && c[0].r===c[1].r) return {type:'pair', key:rankValue(c[0].r)};
+  if(c.length===3 && c.every(x=>x.r===c[0].r)) return {type:'trip', key:rankValue(c[0].r)};
+  if(c.length===5){
+    const ranks = c.map(x=>x.r);
+    const counts = {};
+    ranks.forEach(r=>counts[r]=(counts[r]||0)+1);
+    const groups = Object.values(counts).sort((a,b)=>b-a);
+    const straight = isStraight(c);
+    const flush = isFlush(c);
+    if(straight && flush) return {type:'straightflush', key:highestCardKey(c)};
+    if(groups[0]===4) return {type:'fourofkind', key:rankValue(Object.keys(counts).find(r=>counts[r]===4))};
+    if(groups[0]===3 && groups[1]===2) return {type:'fullhouse', key:rankValue(Object.keys(counts).find(r=>counts[r]===3))};
+    if(flush) return {type:'flush', key:highestCardKey(c)};
+    if(straight) return {type:'straight', key:highestCardKey(c)};
+  }
+  return null;
+}
+function highestCardKey(cards){
+  const s = sortCards(cards);
+  const high = s[s.length-1];
+  return cardKey(high);
+}
+
+const typeRank = {
+  single:1, pair:2, trip:3,
+  straight:4, flush:5, fullhouse:6, fourofkind:7, straightflush:8
+};
+
+function beats(hand, last){
+  if(!last) return true;
+  if(hand.type!==last.type) return false;
+  return hand.key>last.key;
+}
+
+// Game state
+let players=[]; // 0 human, 1-3 bots
+let turn=0;
+let lastPlay=null; // {player, cards, hand}
+let passes=0;
+
+function deal(){
+  const deck=shuffle(makeDeck());
+  const nPlayers=4;
+  players=[];
+  for(let i=0;i<nPlayers;i++) players.push({hand:[]});
+  deck.forEach((c,i)=>players[i%nPlayers].hand.push(c));
+  players.forEach(p=>p.hand=sortCards(p.hand));
+  // starting player has 3♦
+  turn = players.findIndex(p=>p.hand.some(c=>c.r==='3'&&c.s==='♦'));
+  lastPlay=null; passes=0; logMsg(`New game. Player ${turn+1} starts (has 3♦).`);
+}
+
+function render(){
+  // stats
+  const stats=document.getElementById('stats');
+  stats.innerHTML='';
+  players.forEach((p,i)=>{
+    const b=document.createElement('div');
+    b.className='badge';
+    b.textContent=`P${i+1}: ${p.hand.length} cards`;stats.appendChild(b);
+  });
+  // pile
+  const pile=document.getElementById('pile');
+  pile.innerHTML='';
+  if(lastPlay){
+    sortCards(lastPlay.cards).forEach(c=>{
+      const d=document.createElement('div');d.className='card small';d.textContent=cardLabel(c);pile.appendChild(d);
+    });
+  }
+  document.getElementById('turn').textContent=`Turn: Player ${turn+1}${turn===0?' (you)':''}`;
+  // hand
+  const hand=document.getElementById('hand');
+  hand.innerHTML='';
+  players[0].hand.forEach((c,idx)=>{
+    const d=document.createElement('div');d.className='card';d.textContent=cardLabel(c);
+    d.onclick=()=>{d.classList.toggle('selected');updateHint();};
+    hand.appendChild(d);
+  });
+  updateHint();
+}
+
+function selectedCards(){
+  const nodes=[...document.querySelectorAll('#hand .card.selected')];
+  return nodes.map(n=>players[0].hand[[...n.parentNode.children].indexOf(n)]);
+}
+
+function updateHint(){
+  const sel=selectedCards();
+  const btn=document.getElementById('playBtn');
+  if(sel.length===0){btn.disabled=true;document.getElementById('hint').textContent='';return;}
+  const ht=handType(sel);
+  if(!ht){btn.disabled=true;document.getElementById('hint').textContent='Invalid combo.';return;}
+  // must play 3♦ if first turn
+  if(!lastPlay && turn===0 && players[0].hand.some(c=>c.r==='3'&&c.s==='♦')){
+    const has3d = sel.some(c=>c.r==='3'&&c.s==='♦');
+    if(!has3d){btn.disabled=true;document.getElementById('hint').textContent='First play must include 3♦.';return;}
+  }
+  btn.disabled = !beats(ht,lastPlay?.hand||null) ? true : false;
+  document.getElementById('hint').textContent = btn.disabled ? 'Must beat last play with same combo size/type.' : '';
+}
+
+function removeCards(player, cards){
+  cards.forEach(c=>{
+    const idx=player.hand.findIndex(x=>x.r===c.r && x.s===c.s);
+    if(idx>=0) player.hand.splice(idx,1);
+  });
+}
+
+function logMsg(msg){
+  const log=document.getElementById('log');
+  const p=document.createElement('div');
+  p.textContent=msg;log.prepend(p);
+}
+
+function nextTurn(){
+  if(players[turn].hand.length===0){
+    logMsg(`Player ${turn+1} wins!`);
+    document.getElementById('playBtn').disabled=true;
+    return;
+  }
+  turn=(turn+1)%players.length;
+  render();
+  if(turn!==0) botMove();
+}
+
+function clearTrickIfAllPassed(){
+  if(passes>=players.length-1){
+    logMsg('All others passed. New trick.');
+    lastPlay=null;passes=0;
+  }
+}
+
+function botMove(){
+  const p=players[turn];
+  const options = generatePlayable(p.hand, lastPlay);
+  if(options.length===0){
+    logMsg(`Player ${turn+1} passes.`);passes++;clearTrickIfAllPassed();nextTurn();return;
+  }
+  const play = options[0]; // lowest winning
+  removeCards(p, play.cards);
+  lastPlay={player:turn, cards:play.cards, hand:play.hand};
+  passes=0;
+  logMsg(`Player ${turn+1} plays ${play.cards.map(cardLabel).join(' ')}`);
+  render();
+  nextTurn();
+}
+
+function generatePlayable(hand, last){
+  const combos=[];
+  const sorted=sortCards(hand);
+  // singles
+  for(const c of sorted){
+    const h=handType([c]);
+    if(!last || (last.hand.type==='single' && beats(h,last.hand))) combos.push({cards:[c], hand:h});
+  }
+  // pairs/trips
+  for(let i=0;i<sorted.length;i++){
+    for(let j=i+1;j<sorted.length;j++){
+      if(sorted[i].r===sorted[j].r){
+        const h=handType([sorted[i],sorted[j]]);
+        if(h && (!last || (last.hand.type==='pair' && beats(h,last.hand)))) combos.push({cards:[sorted[i],sorted[j]], hand:h});
+      }
+    }
+  }
+  for(let i=0;i<sorted.length;i++){
+    for(let j=i+1;j<sorted.length;j++){
+      for(let k=j+1;k<sorted.length;k++){
+        if(sorted[i].r===sorted[j].r && sorted[j].r===sorted[k].r){
+          const h=handType([sorted[i],sorted[j],sorted[k]]);
+          if(h && (!last || (last.hand.type==='trip' && beats(h,last.hand)))) combos.push({cards:[sorted[i],sorted[j],sorted[k]], hand:h});
+        }
+      }
+    }
+  }
+  // 5-card combos (brute force)
+  for(let a=0;a<sorted.length;a++){
+    for(let b=a+1;b<sorted.length;b++){
+      for(let c=a+2;c<sorted.length;c++){
+        for(let d=c+1;d<sorted.length;d++){
+          for(let e=d+1;e<sorted.length;e++){
+            const cards=[sorted[a],sorted[b],sorted[c],sorted[d],sorted[e]];
+            const h=handType(cards);
+            if(h && (!last || (last.hand.type && typeRank[h.type]===typeRank[last.hand.type] && beats(h,last.hand)))){
+              combos.push({cards, hand:h});
+            }
+          }
+        }
+      }
+    }
+  }
+  combos.sort((x,y)=>x.hand.key-y.hand.key);
+  return combos;
+}
+
+// controls
+const playBtn=document.getElementById('playBtn');
+playBtn.onclick=()=>{
+  const sel=selectedCards();
+  const h=handType(sel);
+  if(!h) return;
+  if(!lastPlay && turn===0 && players[0].hand.some(c=>c.r==='3'&&c.s==='♦') && !sel.some(c=>c.r==='3'&&c.s==='♦')) return;
+  if(lastPlay && !beats(h,lastPlay.hand)) return;
+  removeCards(players[0], sel);
+  lastPlay={player:0, cards:sel, hand:h};
+  passes=0;
+  logMsg(`You play ${sel.map(cardLabel).join(' ')}`);
+  render();
+  nextTurn();
+};
+
+document.getElementById('passBtn').onclick=()=>{
+  if(turn!==0) return;
+  logMsg('You pass.');
+  passes++; clearTrickIfAllPassed(); nextTurn();
+};
+
+document.getElementById('newBtn').onclick=()=>{deal();render(); if(turn!==0) botMove();};
+
+// init
+const log=document.getElementById('log');
+log.textContent='';
+function start(){deal();render(); if(turn!==0) botMove();}
+start();
+</script>
+</body>
+</html>
